@@ -55,7 +55,7 @@ def _load_dotenv():
 _load_dotenv()
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash")
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 5  # ~1-2 attempts/run are typically lost to malformed model JSON/SVG
 
 
 def chat(prompt: str, retries: int = 3) -> str:
@@ -195,7 +195,7 @@ SPEC_SCHEMA = """{
     "dont": ["...", "..."],
     "sample": "one paragraph of on-brand copy"
   },
-  "logo": {"concept": "describe the mark", "usage_do": ["..."], "usage_dont": ["..."]},
+  "logo": {"concept": "the brand name as a wordmark in the heading font, plus an OPTIONAL simple geometric mark/motif — describe ONLY what a plain SVG can render", "usage_do": ["..."], "usage_dont": ["..."]},
   "imagery": "art direction for photography/illustration",
   "applications": ["concrete touchpoints, e.g. business card, packaging, app icon"],
   "microsite": {
@@ -216,6 +216,10 @@ Palette must meet WCAG 2.2 AA contrast: the primary text color must reach at lea
 background (the accent is used for button text and links). Use exactly one accent.
 Include at least one near-neutral color (a light off-white or a deep near-black, low
 saturation) intended for body text — not a saturated hue like orange or red.
+The logo.concept must describe a logo that is actually buildable as a plain SVG: the brand
+name as a wordmark in the heading font, optionally with one simple geometric mark or motif.
+Do NOT promise hand-drawn or custom letterforms, carved/notched glyphs, or letterpress/
+distressed texture — the renderer cannot deliver those, and the spec must match what is built.
 
 Return ONLY a JSON object matching this schema exactly (comments are not part of JSON):
 {SPEC_SCHEMA}
@@ -246,6 +250,8 @@ Output ONE self-contained inline SVG (a wordmark or logomark). Requirements:
   that leaves letter interiors low-contrast.
 - Keep it SIMPLE: it must read cleanly at small/icon sizes. Avoid clutter — no stray
   embers, corner marks, or piles of gradients.
+- Just the brand name (wordmark) and/or a single mark. Do NOT bake in taglines, slogans,
+  legal/safety text, or "EST." badges — the logo is the name/mark only, well-kerned.
 - Clean, scalable, looks designed — not a placeholder.
 Return ONLY the <svg>...</svg>, nothing else."""
     return _safe_svg(chat(prompt))
@@ -342,12 +348,19 @@ def judge(brand: str, guide_html: str, site_html: str) -> tuple[bool, str]:
 style guide and the microsite — against the brief. Reply ONLY with JSON:
 {{"pass": true|false, "feedback": "..."}}.
 Fail it for: guardrail violations, incoherent or generic strategy, a weak/placeholder
-or amateur logo, off-brand voice or copy, banned phrases, a weak/broken call-to-action,
-or missing style-guide sections. Judge both; a problem in either fails the suite.
+or amateur logo, off-brand voice or copy, banned phrases, weak CTA *copy*, or missing
+style-guide sections. Judge both; a problem in either fails the suite.
 Feedback must be specific and actionable.
-Do NOT evaluate color contrast or WCAG ratios: page/text contrast is already verified by a
-deterministic automated test that passed before you were called. Do not estimate ratios or
-fail on contrast — trust that test and focus on strategy, voice, copy, guardrails, and logo craft.
+Things already handled by the system — do NOT judge or fail on these:
+- Color contrast / WCAG ratios: verified by a deterministic test that passed before you ran.
+- The CTA destination: this is a single static one-page microsite (no shop/backend), so a
+  same-page section anchor or "#" is correct and verified functional. Judge the CTA *wording*
+  only, never its href/target/"conversion".
+- Body-text color being a neutral: that's an intentional accessibility choice. The brand's
+  color identity lives in the palette and accent (shown in the style guide), not the text color.
+- Logo variant systems: the factory ships ONE primary logo by design. Do not fail for missing
+  horizontal/badge/mono variants, lockups, or minimum-size specs — judge the one logo's craft.
+Focus on strategy, voice, copy, guardrails, and the single logo's craft.
 
 BRAND BRIEF:
 {brand}
