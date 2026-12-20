@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -52,9 +53,8 @@ def _load_dotenv():
         os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
 
 
-_load_dotenv()
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash")
+DEFAULT_MODEL = "google/gemini-2.5-flash"
 MAX_ATTEMPTS = 5  # ~1-2 attempts/run are typically lost to malformed model JSON/SVG
 
 
@@ -65,7 +65,8 @@ def chat(prompt: str, retries: int = 3) -> str:
     if not key:
         sys.exit("OPENROUTER_API_KEY not set")
     body = json.dumps(
-        {"model": MODEL, "messages": [{"role": "user", "content": prompt}]}
+        {"model": os.environ.get("OPENROUTER_MODEL", DEFAULT_MODEL),
+         "messages": [{"role": "user", "content": prompt}]}
     ).encode()
     req = urllib.request.Request(
         API_URL,
@@ -156,7 +157,7 @@ def _safe_svg(text: str) -> str:
             raise ValueError(f"disallowed SVG element: <{tag}>")
         if tag == "style":
             css = (el.text or "").lower()
-            if "@import" in css or re.search(r"url\(\s*['\"]?\s*(?!#)", css) \
+            if "@import" in css or re.search(r"url\((?!\s*['\"]?\s*#)", css) \
                     or re.search(r"(?i)(javascript|data)\s*:", css):
                 raise ValueError("unsafe CSS in <style> (external @import/url or scheme)")
         for name, val in el.attrib.items():
@@ -165,7 +166,7 @@ def _safe_svg(text: str) -> str:
                 raise ValueError(f"event-handler attribute: {name}")
             if re.search(r"(?i)(javascript|data)\s*:", val):
                 raise ValueError(f"unsafe scheme in {name}: {val}")
-            if re.search(r"(?i)url\(\s*['\"]?\s*(?!#)", val):  # url(#id) ok, url(http/data) not
+            if re.search(r"(?i)url\((?!\s*['\"]?\s*#)", val):  # url(#id) ok, url(http/data) not
                 raise ValueError(f"external url() in {name}: {val}")
             if ln == "href" and not val.lstrip().startswith("#"):  # covers xlink:href too
                 raise ValueError(f"external href: {val}")
@@ -306,9 +307,15 @@ def _font_link(typ: dict) -> str:
 
 
 def render(spec: dict) -> tuple[Path, str, str]:
-    """Render all deliverables into output/<slug>/. Returns (dir, style-guide, microsite)."""
-    d = OUT / _slug(spec["name"])
-    d.mkdir(parents=True, exist_ok=True)
+    """Render a fresh candidate without touching any previously accepted output.
+
+    Candidates stay under output/.attempts until checks and the AI judge pass.
+    A failed/retried attempt is retained for inspection, never published over a
+    previously useful suite.
+    """
+    attempts = OUT / ".attempts"
+    attempts.mkdir(parents=True, exist_ok=True)
+    d = Path(tempfile.mkdtemp(prefix=_slug(spec["name"]) + "-", dir=attempts))
     (d / "brand.json").write_text(json.dumps(spec, indent=2, ensure_ascii=False))
     (d / "logo.svg").write_text(spec["logo"]["svg"])
 
@@ -332,6 +339,27 @@ def render(spec: dict) -> tuple[Path, str, str]:
     (d / "index.html").write_text(site)
     return d, guide, site
 
+
+
+def _publish_candidate(candidate: Path, brand_name: str) -> Path:
+    """Atomically promote a checked candidate into its own new output directory.
+
+    The empty reservation belongs to this invocation. Existing slug directories
+    and earlier accepted runs are never replaced. The output directory itself is
+    not a human approval record.
+    """
+    OUT.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix=_slug(brand_name) + "-", dir=OUT))
+    try:
+        os.replace(candidate, destination)
+    except BaseException:
+        # Only remove our own still-empty reservation; retain the candidate.
+        try:
+            destination.rmdir()
+        except OSError:
+            pass
+        raise
+    return destination
 
 def run_tests(brand_dir: Path) -> tuple[bool, str]:
     # tests target this brand's folder via BRAND_OUT
@@ -376,6 +404,7 @@ MICROSITE HTML:
 
 
 def main():
+    _load_dotenv()  # Only an explicit CLI run may load local provider configuration.
     brief = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "BRAND.md"
     brand = brief.read_text()
     print(f"brief: {brief}")
@@ -406,7 +435,13 @@ def main():
             continue
         print(f"judge: {'PASS' if passed else 'FAIL'} — {fb}")
         if passed:
-            print(f"\n✅ Verified brand suite ready in {brand_dir}/")
+            try:
+                published = _publish_candidate(brand_dir, spec["name"])
+            except OSError as exc:
+                print(f"Could not publish checked candidate: {exc}. Retained at {brand_dir}/")
+                return 1
+            print(f"\n✅ Automated checks and AI judge passed. Suite saved in {published}/")
+            print("Owner review is still required; earlier output was preserved.")
             return 0
         feedback = fb
 

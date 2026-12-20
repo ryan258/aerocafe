@@ -57,3 +57,23 @@ def test_json_from_handles_nested_fenced_and_trailing_prose():
     assert _json_from('{"a": {"b": 1}}') == {"a": {"b": 1}}
     assert _json_from('```json\n{"x": 2}\n```') == {"x": 2}
     assert _json_from('here: {"y": 3} hope this helps :}') == {"y": 3}
+
+
+@pytest.mark.parametrize("reference", ['url("#g")', "url('#g')", 'url( #g )', 'url( "#g" )'])
+@pytest.mark.parametrize("surface", ["attribute", "style"])
+def test_safe_svg_allows_quoted_or_spaced_internal_url_references(reference, surface):
+    from xml.sax.saxutils import quoteattr
+    source = ("<svg><defs><linearGradient id='g'/></defs>"
+              + ("<rect fill=" + quoteattr(reference) + "/>" if surface == "attribute"
+                 else "<style>.a{fill:" + reference + "}</style><rect class='a'/>") + "</svg>")
+    assert _safe_svg(source) == source
+
+
+@pytest.mark.parametrize("reference", ['url("https://example.invalid/image")', "url('https://example.invalid/image')", 'url( https://example.invalid/image )'])
+@pytest.mark.parametrize("surface", ["attribute", "style"])
+def test_safe_svg_still_refuses_quoted_or_spaced_external_references(reference, surface):
+    from xml.sax.saxutils import quoteattr
+    source = ("<svg>" + ("<rect fill=" + quoteattr(reference) + "/>" if surface == "attribute"
+                          else "<style>.a{fill:" + reference + "}</style>") + "</svg>")
+    with pytest.raises(ValueError):
+        _safe_svg(source)
